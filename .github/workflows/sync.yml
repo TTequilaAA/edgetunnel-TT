@@ -79,7 +79,7 @@ jobs:
             echo "[$name] Deploy hook HTTP $code"
             if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
               echo "::error::[$name] Deploy hook 失败, 响应: $(head -c 400 "$body")"
-            if grep -q '8000119' "$body"; then
+              if grep -q '8000119' "$body"; then
                 echo "::error::[$name] CF Pages 项目被 blocked(8000119), 需申诉解封; 链已就绪, 解封后自动生效"
               fi
               fail=1
