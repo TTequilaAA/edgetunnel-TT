@@ -9,7 +9,7 @@ concurrency:
 
 on:
   schedule:
-    - cron: "0 0 * * *" # 姣忓ぉ涓€娆?UTC 00:00 = 鍖椾含 08:00
+    - cron: "0 0 * * *" # UTC 00:00 = 北京 08:00
   workflow_dispatch:
 
 jobs:
@@ -26,35 +26,66 @@ jobs:
           ref: main
 
       - name: Sync upstream changes
+        id: sync
         run: |
           git config user.name "GH Action - Upstream Sync"
           git config user.email "action@github.com"
 
+          BEFORE=$(git rev-parse HEAD)
           git remote add upstream https://github.com/cmliu/edgetunnel.git
           git fetch upstream main
 
           if git diff --quiet HEAD upstream/main; then
-            # 鍐呭涓€鑷达細瀵归綈鍘嗗彶锛?-force-with-lease 闃叉瑕嗙洊浠栦汉鎻愪氦
+            # 内容一致：对齐历史，force-with-lease 防覆盖他人提交
             git reset --hard upstream/main
             git push --force-with-lease origin main
-            echo "OK: 宸蹭笌涓婃父瀵归綈"
+            echo "OK: 已与上游对齐"
           else
-            # 鏈夋湰鍦颁慨鏀癸細鍚堝苟涓婃父锛屼笉瑕嗙洊鏈湴鏀瑰姩
+            # 有本地修改：合并上游，不覆盖本地改动
             if ! git pull --no-rebase upstream main; then
-              echo "[Error] 鍚堝苟涓婃父浜х敓鍐茬獊锛岃嚜鍔ㄥ悓姝ユ殏鍋滐紝璇锋墜鍔?Sync Fork 瑙ｅ喅銆?
+              echo "[Error] 合并上游产生冲突，自动同步暂停，请手动 Sync Fork 解决。"
               exit 1
             fi
             git push origin main
-            echo "OK: 宸插悎骞朵笂娓稿彉鏇?
+            echo "OK: 已合并上游变更"
           fi
+
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+            echo "NEW_HEAD=$AFTER"
+          else
+            echo "changed=false" >> $GITHUB_OUTPUT
+            echo "HEAD unchanged: $AFTER"
+          fi
+
+      - name: Trigger CF Pages deploy hooks
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          HOOK_DNSHE: ${{ secrets.CF_DEPLOY_HOOK_DNSHE }}
+          HOOK_TT: ${{ secrets.CF_DEPLOY_HOOK_URL }}
+        run: |
+          fail=0
+          for h in "$HOOK_DNSHE" "$HOOK_TT"; do
+            if [ -z "$h" ]; then
+              echo "::error::Deploy hook secret 未配置，请检查仓库 Actions secrets"
+              fail=1
+              continue
+            fi
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$h")
+            echo "Deploy hook HTTP $code"
+            if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then fail=1; fi
+          done
+          if [ "$fail" -ne 0 ]; then exit 1; fi
 
       - name: Sync summary
         if: always()
         run: |
-          echo "## 涓婃父鍚屾缁撴灉" >> $GITHUB_STEP_SUMMARY
-          echo "- 浠撳簱: ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
-          echo "- 瑙﹀彂: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "- 缁撴灉: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "## 上游同步结果" >> $GITHUB_STEP_SUMMARY
+          echo "- 仓库: ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
+          echo "- 触发: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- 结果: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "- HEAD 变更: ${{ steps.sync.outputs.changed }}" >> $GITHUB_STEP_SUMMARY
           if [ "${{ job.status }}" != "success" ]; then
-            echo "::error::涓婃父鍚屾澶辫触锛岃鏌ョ湅 Actions 鏃ュ織"
+            echo "::error::上游同步失败，请查看 Actions 日志"
           fi
